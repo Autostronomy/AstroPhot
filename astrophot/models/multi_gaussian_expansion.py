@@ -86,8 +86,8 @@ class MultiGaussianExpansion(ComponentModel):
         dat -= edge_average
 
         if not self.sigma.initialized:
-            self.sigma.value = np.logspace(
-                np.log10(target_area.pixelscale.item() * 3),
+            self.sigma.value = np.geomspace(
+                target_area.pixelscale.item() * 3,
                 max(target_area.data.shape) * target_area.pixelscale.item() * 0.7,
                 self.n_components,
             )
