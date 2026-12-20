@@ -64,3 +64,34 @@ def test_all_psfmodel_sample(model_type, psf_target):
             f"Model {model_type} should fit to the target image, but did not. "
             f"Initial loss: {res.loss_history[0]}, Final loss: {res.loss_history[-1]}"
         )
+
+
+@pytest.mark.parametrize("model_type", ["pixelated psf model", "basis psf model"])
+@pytest.mark.parametrize("sampling_mode", ["midpoint", "simpsons", "upsample:3"])
+def test_image_psf_grid_sampling(model_type, sampling_mode):
+    """PSF models that interpolate an image sample it with one matrix per axis
+    when the sample points are a grid. That gives the image of point by point
+    interpolation."""
+    rng = np.random.default_rng(3)
+    target = ap.PSFImage(data=np.zeros((15, 17)), upsample=3)
+    if model_type == "basis psf model":
+        kwargs = {"basis": rng.uniform(0.5, 1.5, (3, 21, 19)), "weights": (1.0, 0.4, -0.2)}
+    else:
+        kwargs = {"pixels": rng.uniform(0.5, 1.5, (21, 19))}
+    model = ap.Model(
+        name="psf",
+        model_type=model_type,
+        target=target,
+        sampling_mode=sampling_mode,
+        integrate_mode="none",
+        **kwargs,
+    )
+    model.initialize()
+    assert model._on_grid(ap.backend.zeros((2, 2)))
+    image = ap.backend.to_numpy(model().data)
+
+    model._weight_integrator = None  # the same model sampled point by point
+    by_points = ap.backend.to_numpy(model().data)
+    assert image.shape == by_points.shape
+    assert np.all(np.isfinite(image))
+    assert np.allclose(image, by_points, rtol=1e-10, atol=1e-12 * image.max())

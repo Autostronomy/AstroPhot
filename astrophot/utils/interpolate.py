@@ -1,8 +1,9 @@
 import numpy as np
 
 from ..backend_obj import backend, ArrayLike
+from .. import config
 
-__all__ = ("default_prof", "interp2d")
+__all__ = ("default_prof", "interp2d", "interp2d_grid", "interp_weights")
 
 
 def default_prof(
@@ -69,3 +70,90 @@ def interp2d(
     elif padding_mode == "border":
         return result.reshape(start_shape)
     raise ValueError(f"Unsupported padding mode: {padding_mode}")
+
+
+def _keys_kernel(x: ArrayLike, a: float = -0.5) -> ArrayLike:
+    """Cubic convolution kernel (Keys 1981), non-zero for |x| < 2."""
+    x = backend.abs(x)
+    inner = ((a + 2) * x - (a + 3)) * x * x + 1
+    outer = a * (((x - 5) * x + 8) * x - 4)
+    return backend.where(x <= 1, inner, backend.where(x < 2, outer, backend.zeros_like(x)))
+
+
+def _lanczos_kernel(x: ArrayLike, order: int) -> ArrayLike:
+    """Lanczos kernel sinc(x) sinc(x / order), non-zero for |x| < order."""
+    k = backend.sinc(x) * backend.sinc(x / order)
+    return backend.where(backend.abs(x) < order, k, backend.zeros_like(x))
+
+
+def interp_weights(c: ArrayLike, n: int, method: str = "bilinear") -> ArrayLike:
+    """
+    Interpolation along one axis, written as a matrix.
+
+    For samples ``f`` at the pixel positions ``0, 1, ..., n - 1``, ``W @ f`` is
+    the interpolation of ``f`` at the coordinates ``c``. Every element of ``W``
+    is a smooth function of ``c``, so nothing is looked up by index.
+
+    Args:
+        c (Tensor): 1D tensor of coordinates (in pixel space).
+        n (int): Number of pixels along the axis.
+        method (str): ``bilinear`` gives the same values as `interp2d` (linear
+            between pixel centers, extended over the half pixel outside the
+            first and last, zero beyond that). ``bicubic`` is the cubic
+            convolution kernel of Keys (1981), four pixels wide. ``lanczos:x``
+            is the Lanczos kernel of order ``x`` (``2 x`` pixels wide) with the
+            weights of each coordinate scaled to sum to one. For ``bicubic`` and
+            ``lanczos:x`` pixels outside the axis count as zero.
+
+    Returns:
+        Tensor: The weights, shape ``(len(c), n)``.
+    """
+    m = backend.arange(n, dtype=c.dtype, device=config.DEVICE)
+    if method == "bilinear":
+        c0 = backend.clamp(backend.floor(c), 0, n - 2)
+        d = m - c0[:, None]
+        zero = backend.zeros_like(d)
+        W = backend.where(d == 0, (c0 + 1 - c)[:, None], zero)
+        W = W + backend.where(d == 1, (c - c0)[:, None], zero)
+        valid = (c >= -0.5) & (c <= (n - 0.5))
+        return W * valid[:, None]
+    x = c[:, None] - m
+    if method == "bicubic":
+        return _keys_kernel(x)
+    if method.startswith("lanczos:"):
+        order = int(method.split(":")[1])
+        # Sum of the kernel over every pixel it reaches, on the axis or not
+        taps = backend.arange(1 - order, order + 1, dtype=c.dtype, device=config.DEVICE)
+        norm = backend.sum(_lanczos_kernel((c - backend.floor(c))[:, None] - taps, order), dim=1)
+        return _lanczos_kernel(x, order) / norm[:, None]
+    raise ValueError(f"Unsupported interpolation method: {method}")
+
+
+def interp2d_grid(
+    im: ArrayLike,
+    i: ArrayLike,
+    j: ArrayLike,
+    method: str = "bilinear",
+) -> ArrayLike:
+    """
+    Interpolates a 2D image on a grid of points aligned with its pixels.
+
+    The points are every pair ``(i[a], j[b])``, as in
+    ``meshgrid(i, j, indexing="ij")``. On such a grid the interpolation splits
+    into one matrix per axis, ``W_i @ im @ W_j.T`` (see `interp_weights`), which
+    needs far less memory and time than `interp2d` on the same points, and the
+    same holds for its gradient.
+
+    Args:
+        im (Tensor): A 2D tensor representing the image.
+        i (Tensor): 1D tensor of i coordinates (in pixel space).
+        j (Tensor): 1D tensor of j coordinates (in pixel space).
+        method (str): ``bilinear``, ``bicubic`` or ``lanczos:x``, see `interp_weights`.
+
+    Returns:
+        Tensor: The interpolated values, shape ``(len(i), len(j))``. Points
+        outside the image give zero.
+    """
+    Wi = interp_weights(i, im.shape[0], method)
+    Wj = interp_weights(j, im.shape[1], method)
+    return Wi @ im @ Wj.T

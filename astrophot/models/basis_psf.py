@@ -94,3 +94,10 @@ class PixelBasisPSF(PSFModel):
         wB = backend.sum(weights[:, None, None] * self.basis, dim=0)
         u = self.target.upsample
         return interp2d(wB, x * u + wB.shape[0] // 2, y * u + wB.shape[1] // 2)
+
+    @forward
+    def sample_pixels(self, i: ArrayLike, j: ArrayLike, weights: ArrayLike) -> ArrayLike:
+        if self._on_grid(i):
+            wB = backend.sum(weights[:, None, None] * self.basis, dim=0)
+            return self._sample_image_on_grid(wB, i, j)
+        return super().sample_pixels(i, j)

@@ -61,3 +61,9 @@ class PixelatedPSF(PSFModel):
         x, y = self.transform_coordinates(x, y)
         u = self.target.upsample
         return interp2d(pixels, x * u + pixels.shape[0] // 2, y * u + pixels.shape[1] // 2)
+
+    @forward
+    def sample_pixels(self, i: ArrayLike, j: ArrayLike, pixels: ArrayLike) -> ArrayLike:
+        if self._on_grid(i):
+            return self._sample_image_on_grid(pixels, i, j)
+        return super().sample_pixels(i, j)

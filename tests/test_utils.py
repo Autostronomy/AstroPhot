@@ -178,6 +178,46 @@ def test_interp2d(gaussian_target_factory):
         )
 
 
+def test_interp2d_grid_matches_interp2d():
+    """On a grid aligned with the pixels, the matrix form gives the values of interp2d."""
+    rng = np.random.default_rng(0)
+    im = ap.backend.as_array(rng.standard_normal((21, 17)), dtype=ap.config.DTYPE)
+    # points inside the image, in the half pixel around it, and beyond
+    i = ap.backend.as_array(np.sort(rng.uniform(-1.5, 22, 40)), dtype=ap.config.DTYPE)
+    j = ap.backend.as_array(np.sort(rng.uniform(-1.5, 18, 33)), dtype=ap.config.DTYPE)
+    I, J = ap.backend.meshgrid(i, j, indexing="ij")
+
+    points = ap.utils.interpolate.interp2d(im, I, J)
+    grid = ap.utils.interpolate.interp2d_grid(im, i, j)
+    assert grid.shape == (40, 33), "one value per pair of coordinates"
+    assert ap.backend.allclose(grid, points, rtol=1e-10, atol=1e-12), "grid should match interp2d"
+
+
+@pytest.mark.parametrize("method", ["bilinear", "bicubic", "lanczos:3", "lanczos:5"])
+def test_interp_weights(method):
+    """Each kernel returns the pixel values at the pixel centers, has weights
+    that sum to one, and follows a smooth function between the pixels."""
+    n = 30
+    pixels = np.arange(n, dtype=np.float64)
+    f = np.exp(-0.5 * ((pixels - 14.3) / 3.0) ** 2)
+    as_array = lambda a: ap.backend.as_array(a, dtype=ap.config.DTYPE)
+
+    at_centers = ap.backend.to_numpy(
+        ap.utils.interpolate.interp_weights(as_array(pixels), n, method)
+    )
+    assert np.allclose(at_centers, np.eye(n), atol=1e-10), "pixel centers should return the pixel"
+
+    c = np.linspace(6, 22, 200)
+    W = ap.backend.to_numpy(ap.utils.interpolate.interp_weights(as_array(c), n, method))
+    assert W.shape == (200, n)
+    assert np.allclose(W.sum(axis=1), 1, atol=1e-10), "weights should sum to one"
+    error = np.abs(W @ f - np.exp(-0.5 * ((c - 14.3) / 3.0) ** 2)).max()
+    assert error < (2e-2 if method == "bilinear" else 5e-3), f"{method} interpolation error {error}"
+
+    with pytest.raises(ValueError):
+        ap.utils.interpolate.interp_weights(as_array(c), n, "nearest")
+
+
 def test_ignore_numpy_warnings_is_temporary():
     """Warnings are only hidden inside the call, the settings of the user are not changed."""
 

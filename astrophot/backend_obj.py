@@ -429,6 +429,9 @@ class Backend:
     def floor(self, array):
         return self.module.floor(array)
 
+    def sinc(self, array):
+        return self.module.sinc(array)
+
     def tanh(self, array):
         return self.module.tanh(array)
 

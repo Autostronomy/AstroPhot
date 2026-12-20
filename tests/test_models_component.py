@@ -104,3 +104,48 @@ def test_all_model_sample(model_type, sersic_target):
 
     names = MODEL.build_params_array_names()
     assert len(names) == len(set(names)), f"Duplicate parameter name found in {names}"
+
+
+@pytest.mark.parametrize("sampling_mode", ["midpoint", "simpsons", "upsample:3", "quad:3"])
+def test_point_source_grid_sampling(sampling_mode):
+    """The point source draws the PSF with one matrix per axis when its sample
+    points are a grid. That gives the image of point by point interpolation."""
+    upsample = 3
+    g = (np.arange(13 * upsample) - (13 * upsample) // 2) / upsample
+    X, Y = np.meshgrid(g, g, indexing="ij")
+    psf_pixels = (1 + (X**2 + Y**2) / 2.0**2) ** -2.5
+    psf = ap.PSFImage(data=psf_pixels / psf_pixels.sum(), upsample=upsample)
+    target = ap.TargetImage(data=np.zeros((20, 24)), pixelscale=0.7, zeropoint=22.5, psf=psf)
+    model = ap.Model(
+        name="point",
+        model_type="point model",
+        target=target,
+        center=(8.13, 6.41),
+        flux=3.0,
+        psf=psf,
+        sampling_mode=sampling_mode,
+    )
+    model.initialize()
+    image = ap.backend.to_numpy(model().data)
+    assert np.isclose(image.sum(), 3.0, rtol=1e-3), "the flux should all be in the image"
+
+    grid_sampling = model._weight_integrator is not None
+    assert grid_sampling == (sampling_mode != "quad:3")
+    if not grid_sampling:
+        model.interpolation = "bicubic"
+        with pytest.raises(ap.errors.SpecificationConflict):
+            model()
+        return
+
+    # the same model with the interpolation done point by point
+    model._weight_integrator = None
+    by_points = ap.backend.to_numpy(model().data)
+    assert np.allclose(image, by_points, rtol=1e-10, atol=1e-12 * image.max())
+
+    # the other kernels draw nearly the same image and keep the flux
+    model.sampling_mode = sampling_mode
+    for interpolation in ("bicubic", "lanczos:3"):
+        model.interpolation = interpolation
+        other = ap.backend.to_numpy(model().data)
+        assert np.isclose(other.sum(), 3.0, rtol=1e-3), f"{interpolation} should keep the flux"
+        assert np.abs(other - image).max() < 0.05 * image.max(), f"{interpolation} image"
