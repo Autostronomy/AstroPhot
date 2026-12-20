@@ -149,3 +149,19 @@ def test_point_source_grid_sampling(sampling_mode):
         other = ap.backend.to_numpy(model().data)
         assert np.isclose(other.sum(), 3.0, rtol=1e-3), f"{interpolation} should keep the flux"
         assert np.abs(other - image).max() < 0.05 * image.max(), f"{interpolation} image"
+
+
+def test_mge_initialize_sigma_range():
+    """MultiGaussianExpansion.initialize spaces sigma logarithmically up to 0.7 of the window."""
+    target = ap.TargetImage(data=np.ones((100, 100)), pixelscale=0.5)
+    model = ap.Model(
+        name="mge_test",
+        model_type="mge model",
+        target=target,
+        n_components=4,
+    )
+    model.initialize()
+    sigma = model["sigma"].npvalue
+    expected = np.geomspace(0.5 * 3, 100 * 0.5 * 0.7, 4)
+    assert np.all(np.isfinite(sigma))
+    assert np.allclose(sigma, expected, rtol=1e-6)
