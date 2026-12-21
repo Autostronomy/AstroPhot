@@ -9,7 +9,9 @@ try:
     from pyro.infer import HMC as pyro_HMC
     from pyro.infer.mcmc.adaptation import BlockMassMatrix
     from pyro.ops.welford import WelfordCovariance
-except ImportError:
+except (ImportError, AttributeError):
+    # AttributeError: pyro-ppl <= 1.9.2 fails this way on import with
+    # torch >= 2.16, which removed torch.jit.script
     pyro = None
     Distribution = None
 
@@ -106,7 +108,7 @@ class HMC(BaseOptimizer):
         **kwargs,
     ):
         if pyro is None:
-            raise ImportError("Pyro must be installed to use HMC.")
+            raise ImportError("HMC needs Pyro, which is not installed or failed to import.")
         super().__init__(model, initial_state, max_iter=max_iter, **kwargs)
 
         self.inv_mass = inv_mass

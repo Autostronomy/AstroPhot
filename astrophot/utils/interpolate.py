@@ -106,16 +106,22 @@ def interp_weights(c: ArrayLike, n: int, method: str = "bilinear") -> ArrayLike:
             ``lanczos:x`` pixels outside the axis count as zero.
 
     Returns:
-        Tensor: The weights, shape ``(len(c), n)``.
+        Tensor: The weights, shape ``(len(c), n)``, in the floating point type
+        of ``c`` (the default one if ``c`` holds integers).
     """
+    c = backend.floating(c)
     m = backend.arange(n, dtype=c.dtype, device=config.DEVICE)
     if method == "bilinear":
+        valid = (c >= -0.5) & (c <= (n - 0.5))
+        if n == 1:
+            # a single pixel has no neighbor to interpolate to, it is constant
+            # over its own extent (interp2d gives the same)
+            return backend.ones_like(c)[:, None] * valid[:, None]
         c0 = backend.clamp(backend.floor(c), 0, n - 2)
         d = m - c0[:, None]
         zero = backend.zeros_like(d)
         W = backend.where(d == 0, (c0 + 1 - c)[:, None], zero)
         W = W + backend.where(d == 1, (c - c0)[:, None], zero)
-        valid = (c >= -0.5) & (c <= (n - 0.5))
         return W * valid[:, None]
     x = c[:, None] - m
     if method == "bicubic":
@@ -152,8 +158,13 @@ def interp2d_grid(
 
     Returns:
         Tensor: The interpolated values, shape ``(len(i), len(j))``. Points
-        outside the image give zero.
+        outside the image give zero. The image and the coordinates may differ
+        in type, the result has the floating point type they promote to.
     """
+    # A matrix product needs one type, where the elementwise arithmetic of
+    # interp2d promotes as it goes
+    dtype = backend.promote_types(backend.promote_types(i.dtype, j.dtype), im.dtype)
+    im, i, j = (backend.floating(backend.to(x, dtype=dtype)) for x in (im, i, j))
     Wi = interp_weights(i, im.shape[0], method)
     Wj = interp_weights(j, im.shape[1], method)
     return Wi @ im @ Wj.T

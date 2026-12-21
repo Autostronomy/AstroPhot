@@ -193,6 +193,53 @@ def test_interp2d_grid_matches_interp2d():
     assert ap.backend.allclose(grid, points, rtol=1e-10, atol=1e-12), "grid should match interp2d"
 
 
+@pytest.mark.parametrize("shape", [(1, 1), (1, 7), (7, 1)])
+def test_interp2d_grid_singleton_axis(shape):
+    """An axis of one pixel is constant over that pixel and zero outside, as in interp2d."""
+    as_array = lambda a: ap.backend.as_array(a, dtype=ap.config.DTYPE)
+    c = as_array(np.array([-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75]))
+    W = ap.backend.to_numpy(ap.utils.interpolate.interp_weights(c, 1))
+    assert np.allclose(W[:, 0], [0, 1, 1, 1, 1, 1, 0]), "one pixel should have unit weight"
+
+    im = as_array(np.random.default_rng(1).standard_normal(shape))
+    i = as_array(np.linspace(-0.75, shape[0] - 0.25, 9))
+    j = as_array(np.linspace(-0.75, shape[1] - 0.25, 11))
+    I, J = ap.backend.meshgrid(i, j, indexing="ij")
+    points = ap.utils.interpolate.interp2d(im, I, J)
+    grid = ap.utils.interpolate.interp2d_grid(im, i, j)
+    assert ap.backend.allclose(grid, points, rtol=1e-10, atol=1e-12), "grid should match interp2d"
+
+
+@pytest.mark.parametrize("method", ["bilinear", "bicubic", "lanczos:3"])
+def test_interp2d_grid_mixed_types(method):
+    """The image and the coordinates need not share a type: integer coordinates
+    and a different floating point precision are promoted as in interp2d."""
+    interp2d_grid = ap.utils.interpolate.interp2d_grid
+    rng = np.random.default_rng(2)
+    im = ap.backend.as_array(rng.standard_normal((6, 5)), dtype=ap.backend.float64)
+
+    # integer pixel indices return the image
+    i, j = ap.backend.arange(6), ap.backend.arange(5)
+    grid = interp2d_grid(im, i, j, method)
+    assert grid.dtype == im.dtype, "integer coordinates should keep the type of the image"
+    assert ap.backend.allclose(grid, im, rtol=1e-10, atol=1e-12)
+
+    # an integer image at integer coordinates gives floating point values
+    counts = ap.backend.as_array(rng.integers(0, 100, (6, 5)))
+    grid = interp2d_grid(counts, i, j, method)
+    assert np.allclose(ap.backend.to_numpy(grid), ap.backend.to_numpy(counts), atol=1e-10)
+
+    # single precision coordinates on a double precision image
+    i = ap.backend.as_array(np.array([0.5, 2.25, 4.0]), dtype=ap.backend.float32)
+    j = ap.backend.as_array(np.array([1.0, 3.5]), dtype=ap.backend.float32)
+    grid = interp2d_grid(im, i, j, method)
+    assert grid.dtype == im.dtype, "types should promote to the widest"
+    if method == "bilinear":
+        I, J = ap.backend.meshgrid(i, j, indexing="ij")
+        points = ap.utils.interpolate.interp2d(im, I, J)
+        assert ap.backend.allclose(grid, points, rtol=1e-10, atol=1e-12)
+
+
 @pytest.mark.parametrize("method", ["bilinear", "bicubic", "lanczos:3", "lanczos:5"])
 def test_interp_weights(method):
     """Each kernel returns the pixel values at the pixel centers, has weights

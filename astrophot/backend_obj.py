@@ -74,6 +74,7 @@ class Backend:
         self.grad = self._grad_torch
         self.vmap = self._vmap_torch
         self.long = self._long_torch
+        self.floating = self._floating_torch
         self.detach = lambda x: x.detach()
         self.fill_at_indices = self._fill_at_indices_torch
         self.add_at_indices = self._add_at_indices_torch
@@ -118,6 +119,7 @@ class Backend:
         self.grad = self._grad_jax
         self.vmap = self._vmap_jax
         self.long = self._long_jax
+        self.floating = self._floating_jax
         self.detach = lambda x: x
         self.fill_at_indices = self._fill_at_indices_jax
         self.add_at_indices = self._add_at_indices_jax
@@ -257,6 +259,15 @@ class Backend:
 
     def _long_jax(self, array):
         return self.module.astype(array, self.module.int64)
+
+    def _floating_torch(self, array):
+        # integer and boolean arrays in the default floating point type
+        return array if array.is_floating_point() else array.to(dtype=config.DTYPE)
+
+    def _floating_jax(self, array):
+        if self.module.issubdtype(array.dtype, self.module.floating):
+            return array
+        return array.astype(float)
 
     def _conv2d_torch(self, input, kernel, padding, stride=1):
         return self.module.nn.functional.conv2d(
@@ -431,6 +442,9 @@ class Backend:
 
     def sinc(self, array):
         return self.module.sinc(array)
+
+    def promote_types(self, dtype1, dtype2):
+        return self.module.promote_types(dtype1, dtype2)
 
     def tanh(self, array):
         return self.module.tanh(array)
