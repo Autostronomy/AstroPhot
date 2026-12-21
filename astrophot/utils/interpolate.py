@@ -21,6 +21,7 @@ def interp2d(
     i: ArrayLike,
     j: ArrayLike,
     padding_mode: str = "zeros",
+    method: str = "bilinear",
 ) -> ArrayLike:
     """
     Interpolates a 2D image at specified coordinates.
@@ -30,6 +31,20 @@ def interp2d(
         im (Tensor): A 2D tensor representing the image.
         i (Tensor): A tensor of i coordinates (in pixel space) at which to interpolate.
         j (Tensor): A tensor of j coordinates (in pixel space) at which to interpolate.
+        padding_mode (str): What the image is outside its pixels. ``zeros``
+            (default): zero, where for ``bilinear`` the image first continues
+            linearly over the half pixel around it. ``border``: for
+            ``bilinear`` the image continues linearly without limit, for the
+            other methods the pixels on its edge are repeated.
+        method (str): ``bilinear`` (default) is linear between the pixel
+            centers and uses the 4 pixels around each point. ``bicubic`` is the
+            cubic convolution kernel of Keys (1981) on 16 pixels. ``lanczos:x``
+            is the Lanczos kernel of order ``x`` on ``4 x^2`` pixels, with the
+            weights of each point scaled to sum to one. The last two are smooth
+            (continuous gradient with respect to the coordinates) and more
+            accurate, at a cost in time and memory that grows with the number
+            of pixels used. On a grid of points aligned with the pixels
+            `interp2d_grid` gives the same values far faster.
 
     Returns:
         Tensor: Tensor with the same shape as `i` and `j` containing the interpolated values.
@@ -42,6 +57,16 @@ def interp2d(
     start_shape = i.shape
     i = i.flatten()
     j = j.flatten()
+
+    if method != "bilinear":
+        if padding_mode not in ("zeros", "border"):
+            raise ValueError(f"Unsupported padding mode: {padding_mode}")
+        ii, Wi = _axis_taps(i, h, method, padding_mode)
+        jj, Wj = _axis_taps(j, w, method, padding_mode)
+        # (points, pixels along i, pixels along j)
+        values = im[ii[:, :, None], jj[:, None, :]]
+        result = backend.sum(backend.sum(values * Wj[:, None, :], dim=2) * Wi, dim=1)
+        return result.reshape(start_shape)
 
     # valid
     valid = (i >= -0.5) & (i <= (h - 0.5)) & (j >= -0.5) & (j <= (w - 0.5))
@@ -86,6 +111,41 @@ def _lanczos_kernel(x: ArrayLike, order: int) -> ArrayLike:
     return backend.where(backend.abs(x) < order, k, backend.zeros_like(x))
 
 
+def _kernel(method: str):
+    """The reach in pixels and the function of the ``bicubic`` or ``lanczos:x``
+    kernel, and whether its weights need scaling to sum to one."""
+    if method == "bicubic":
+        return 2, _keys_kernel, False
+    if method.startswith("lanczos:"):
+        order = int(method.split(":")[1])
+        return order, lambda x: _lanczos_kernel(x, order), True
+    raise ValueError(f"Unsupported interpolation method: {method}")
+
+
+def _taps(c: ArrayLike, order: int, kernel) -> ArrayLike:
+    """Kernel values at the ``2 * order`` pixels within reach of each
+    coordinate, on the axis or not: pixels ``floor(c) + 1 - order`` to
+    ``floor(c) + order``. Shape ``(len(c), 2 * order)``."""
+    offsets = backend.arange(1 - order, order + 1, dtype=c.dtype, device=config.DEVICE)
+    return kernel((c - backend.floor(c))[:, None] - offsets)
+
+
+def _axis_taps(c: ArrayLike, n: int, method: str, padding_mode: str):
+    """The pixels of an axis of length ``n`` that the kernel uses at each
+    coordinate and their weights, both of shape ``(len(c), 2 * order)``."""
+    order, kernel, normalize = _kernel(method)
+    c = backend.floating(c)
+    W = _taps(c, order, kernel)
+    if normalize:
+        W = W / backend.sum(W, dim=1)[:, None]
+    pixels = backend.long(backend.floor(c))[:, None] + backend.arange(
+        1 - order, order + 1, device=config.DEVICE
+    )
+    if padding_mode == "zeros":
+        W = W * ((pixels >= 0) & (pixels < n))
+    return backend.clamp(pixels, 0, n - 1), W
+
+
 def interp_weights(c: ArrayLike, n: int, method: str = "bilinear") -> ArrayLike:
     """
     Interpolation along one axis, written as a matrix.
@@ -123,16 +183,12 @@ def interp_weights(c: ArrayLike, n: int, method: str = "bilinear") -> ArrayLike:
         W = backend.where(d == 0, (c0 + 1 - c)[:, None], zero)
         W = W + backend.where(d == 1, (c - c0)[:, None], zero)
         return W * valid[:, None]
-    x = c[:, None] - m
-    if method == "bicubic":
-        return _keys_kernel(x)
-    if method.startswith("lanczos:"):
-        order = int(method.split(":")[1])
+    order, kernel, normalize = _kernel(method)
+    W = kernel(c[:, None] - m)
+    if normalize:
         # Sum of the kernel over every pixel it reaches, on the axis or not
-        taps = backend.arange(1 - order, order + 1, dtype=c.dtype, device=config.DEVICE)
-        norm = backend.sum(_lanczos_kernel((c - backend.floor(c))[:, None] - taps, order), dim=1)
-        return _lanczos_kernel(x, order) / norm[:, None]
-    raise ValueError(f"Unsupported interpolation method: {method}")
+        W = W / backend.sum(_taps(c, order, kernel), dim=1)[:, None]
+    return W
 
 
 def interp2d_grid(

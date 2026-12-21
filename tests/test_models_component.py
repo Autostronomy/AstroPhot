@@ -131,24 +131,120 @@ def test_point_source_grid_sampling(sampling_mode):
 
     grid_sampling = model._weight_integrator is not None
     assert grid_sampling == (sampling_mode != "quad:3")
-    if not grid_sampling:
-        model.interpolation = "bicubic"
-        with pytest.raises(ap.errors.SpecificationConflict):
-            model()
-        return
 
-    # the same model with the interpolation done point by point
-    model._weight_integrator = None
-    by_points = ap.backend.to_numpy(model().data)
-    assert np.allclose(image, by_points, rtol=1e-10, atol=1e-12 * image.max())
-
-    # the other kernels draw nearly the same image and keep the flux
-    model.sampling_mode = sampling_mode
-    for interpolation in ("bicubic", "lanczos:3"):
+    for interpolation in ("bilinear", "bicubic", "lanczos:3"):
+        model.sampling_mode = sampling_mode
         model.interpolation = interpolation
         other = ap.backend.to_numpy(model().data)
+        # the other kernels draw nearly the same image and keep the flux
         assert np.isclose(other.sum(), 3.0, rtol=1e-3), f"{interpolation} should keep the flux"
         assert np.abs(other - image).max() < 0.05 * image.max(), f"{interpolation} image"
+
+        # the same model with the interpolation done point by point
+        model._weight_integrator = None
+        by_points = ap.backend.to_numpy(model().data)
+        assert np.allclose(other, by_points, rtol=1e-10, atol=1e-12 * image.max()), interpolation
+
+
+def make_pixelated(interpolation, sampling_mode, PA, pixel):
+    """A smooth blob on a 15 x 15 grid with the pixel size of the image, its
+    center on the given (fractional) pixel of the image."""
+    g = np.arange(15) - 7
+    X, Y = np.meshgrid(g, g, indexing="ij")
+    blob = np.exp(-0.5 * (X**2 + 1.5 * Y**2) / 2.5**2)
+    target = ap.TargetImage(data=np.zeros((20, 24)), pixelscale=0.7, zeropoint=22.5)
+    pixel = [ap.backend.as_array(p, dtype=ap.config.DTYPE) for p in pixel]
+    center = [float(v) for v in target.pixel_to_plane(*pixel)]
+    model = ap.Model(
+        name="pixelated",
+        model_type="pixelated model",
+        target=target,
+        center=center,
+        I=blob,
+        PA=PA,
+        pixelscale=0.7,
+        sampling_mode=sampling_mode,
+        interpolation=interpolation,
+    )
+    model.initialize()
+    return model, blob.sum() * 0.7**2
+
+
+# The sample points fall on the grid in the ways that could trouble a gradient:
+# nowhere in particular (rotated grid), exactly on the centers of the grid
+# pixels, and exactly on their corners
+PIXELATED_ALIGNMENTS = {
+    "rotated": ("upsample:3", 0.3, (9.27, 11.64)),
+    "on pixel centers": ("midpoint", 0.0, (9.0, 11.0)),
+    "on pixel corners": ("midpoint", 0.0, (9.5, 11.5)),
+}
+
+
+@pytest.mark.parametrize("interpolation", ["bilinear", "bicubic", "lanczos:3"])
+@pytest.mark.parametrize("alignment", list(PIXELATED_ALIGNMENTS))
+def test_pixelated_interpolation(interpolation, alignment):
+    """The pixelated model with each interpolation kernel: the image holds the
+    flux of the grid and the jacobian is finite, also when the sample points
+    fall exactly on the centers or corners of the grid pixels. For the smooth
+    kernels the derivative with respect to the center is the slope of the image."""
+    model, flux = make_pixelated(interpolation, *PIXELATED_ALIGNMENTS[alignment])
+    image = ap.backend.to_numpy(model().data)
+    assert np.isfinite(image).all()
+    assert np.isclose(image.sum(), flux, rtol=1e-2), "the flux of the grid should be in the image"
+    if alignment == "on pixel centers":
+        blob = ap.backend.to_numpy(model.I.value)
+        assert np.isclose(image.max(), blob.max() * 0.7**2, rtol=1e-10), "grid pixels are sampled"
+
+    jac = ap.backend.to_numpy(model.jacobian().data)
+    assert jac.shape == (20, 24, 2 + 15 * 15), "center and one parameter per grid pixel"
+    assert np.isfinite(jac).all(), "jacobian should be finite"
+    assert np.abs(jac[..., :2]).max() > 1e-3 and np.abs(jac[..., 2:]).max() > 1e-3
+
+    if interpolation == "bilinear":
+        return  # its slope changes at the pixel centers, no single value to compare with
+    center = ap.backend.to_numpy(model.center.value)
+    eps = 1e-6
+    for k in range(2):
+        images = []
+        for sign in (1, -1):
+            shifted = center.copy()
+            shifted[k] += sign * eps
+            model.center.value = shifted
+            images.append(ap.backend.to_numpy(model().data))
+        slope = (images[0] - images[1]) / (2 * eps)
+        scale = np.abs(slope).max()
+        assert np.allclose(jac[..., k], slope, rtol=0, atol=1e-5 * scale), f"center {k} gradient"
+    model.center.value = center
+
+
+@pytest.mark.parametrize("interpolation", ["bilinear", "bicubic", "lanczos:3"])
+def test_basis_interpolation(interpolation):
+    """The basis model interpolates the weighted sum of its images with each
+    kernel: the image is that of a pixelated model holding the same sum."""
+    pixelated, _ = make_pixelated(interpolation, *PIXELATED_ALIGNMENTS["rotated"])
+    blob = ap.backend.to_numpy(pixelated.I.value)
+    ramp = np.linspace(0.5, 1.5, blob.shape[1])[None, :] * np.ones_like(blob)
+    weights = (0.7, 0.3)
+    pixelated.I.value = weights[0] * blob + weights[1] * blob * ramp
+    model = ap.Model(
+        name="basis",
+        model_type="basis model",
+        target=pixelated.target,
+        center=ap.backend.to_numpy(pixelated.center.value),
+        basis=np.stack([blob, blob * ramp]),
+        weights=weights,
+        PA=0.3,
+        pixelscale=0.7,
+        sampling_mode="upsample:3",
+        integrate_mode="none",
+        interpolation=interpolation,
+    )
+    model.initialize()
+    image = ap.backend.to_numpy(model().data)
+    reference = ap.backend.to_numpy(pixelated().data)
+    assert np.abs(reference).max() > 0.1
+    assert np.allclose(image, reference, rtol=1e-10, atol=1e-12), "same grid, same image"
+    assert np.isfinite(ap.backend.to_numpy(model.jacobian().data)).all(), "finite jacobian"
 
 
 def test_mge_initialize_sigma_range():

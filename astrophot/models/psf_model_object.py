@@ -89,17 +89,18 @@ class PSFModel(GradMixin, SampleMixin, Model):
     def _sample_image_on_grid(
         self, image: ArrayLike, i: ArrayLike, j: ArrayLike, center: ArrayLike
     ) -> ArrayLike:
-        """`sample_pixels` for a model that is a bilinear interpolation of
-        `image`, when the sample points are a grid (see `_on_grid`). The grid is
-        aligned with the image pixels, so the interpolation and the integration
-        over each pixel are one matrix per axis and nothing is looked up by
-        index. The values are those of `interp2d` at every sample point."""
+        """`sample_pixels` for a model that is an interpolation of `image`
+        (by the kernel in its ``interpolation`` option), when the sample points
+        are a grid (see `_on_grid`). The grid is aligned with the image pixels,
+        so the interpolation and the integration over each pixel are one matrix
+        per axis and nothing is looked up by index. The values are those of
+        `interp2d` at every sample point."""
         x, y = self.target.mypixel_to_targpixel(i[:, 0], j[0, :])
         u = self.target.upsample
         ci = (x - center[0]) * u + image.shape[0] // 2
         cj = (y - center[1]) * u + image.shape[1] // 2
-        Wi = self._weight_integrator(interp_weights(ci, image.shape[0]))
-        Wj = self._weight_integrator(interp_weights(cj, image.shape[1]))
+        Wi = self._weight_integrator(interp_weights(ci, image.shape[0], self.interpolation))
+        Wj = self._weight_integrator(interp_weights(cj, image.shape[1], self.interpolation))
         return Wi @ image @ Wj.T
 
     @forward

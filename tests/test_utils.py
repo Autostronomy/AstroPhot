@@ -265,6 +265,165 @@ def test_interp_weights(method):
         ap.utils.interpolate.interp_weights(as_array(c), n, "nearest")
 
 
+@pytest.mark.parametrize("method", ["bicubic", "lanczos:2", "lanczos:3"])
+def test_interp2d_methods(method):
+    """Point by point, the wider kernels give the values of the matrix form on a grid."""
+    interp2d = ap.utils.interpolate.interp2d
+    rng = np.random.default_rng(3)
+    im_np = rng.standard_normal((21, 17))
+    im = ap.backend.as_array(im_np, dtype=ap.config.DTYPE)
+    # points inside the image, within reach of the kernel around it, and beyond
+    i = ap.backend.as_array(np.sort(rng.uniform(-5, 26, 40)), dtype=ap.config.DTYPE)
+    j = ap.backend.as_array(np.sort(rng.uniform(-5, 22, 33)), dtype=ap.config.DTYPE)
+    I, J = ap.backend.meshgrid(i, j, indexing="ij")
+
+    points = interp2d(im, I, J, method=method)
+    assert points.shape == I.shape, "one value per point"
+    grid = ap.utils.interpolate.interp2d_grid(im, i, j, method)
+    assert ap.backend.allclose(points, grid, rtol=1e-10, atol=1e-12), "points should match grid"
+
+    # integer pixel indices return the image
+    Ip, Jp = ap.backend.meshgrid(ap.backend.arange(21), ap.backend.arange(17), indexing="ij")
+    assert ap.backend.allclose(interp2d(im, Ip, Jp, method=method), im, rtol=1e-10, atol=1e-12)
+
+    # "border" repeats the edge pixels: the same as an image padded with them
+    pad = 12
+    padded = ap.backend.as_array(np.pad(im_np, pad, mode="edge"), dtype=ap.config.DTYPE)
+    border = interp2d(im, I, J, padding_mode="border", method=method)
+    reference = interp2d(padded, I + pad, J + pad, method=method)
+    assert ap.backend.allclose(border, reference, rtol=1e-10, atol=1e-12), "border padding"
+
+    with pytest.raises(ValueError):
+        interp2d(im, I, J, padding_mode="invalid", method=method)
+    with pytest.raises(ValueError):
+        interp2d(im, I, J, method="nearest")
+
+
+######################################################################
+# Gradients of the interpolation
+######################################################################
+
+# Coordinates along an axis of 12 pixels where a gradient could go wrong: on
+# pixel centers (0, 1, 3, 9, 11), on pixel edges (0.5, 3.5, 10.5), on the edge
+# of the image (-0.5, 11.5), where the kernels first reach the image (-3, -2,
+# 13, 14), far outside (20), and one ordinary point (5.25)
+GRADIENT_AXIS = 12
+GRADIENT_COORDINATES = np.array(
+    [-3.0, -2.0, -0.5, 0.0, 0.5, 1.0, 3.0, 3.5, 5.25, 9.0, 10.5, 11.0, 11.5, 13.0, 14.0, 20.0]
+)
+SMOOTH_KERNELS = ("bicubic", "lanczos:2", "lanczos:3")
+
+
+def interpolate_along(axis, path, method):
+    """Function of the coordinates along one axis of a fixed image (12 pixels
+    along that axis), the other coordinates fixed at ordinary values. ``path``
+    is ``grid`` (`interp2d_grid`) or ``points`` (`interp2d`). Also returns the
+    image and the function of the image at the coordinates of this module."""
+    # the other axis has 9 pixels, all that a kernel uses there are on the image
+    rng = np.random.default_rng(4)
+    shape = (GRADIENT_AXIS, 9) if axis == 0 else (9, GRADIENT_AXIS)
+    im = ap.backend.as_array(rng.standard_normal(shape), dtype=ap.config.DTYPE)
+    other = ap.backend.as_array(np.array([2.3, 4.0, 5.71]), dtype=ap.config.DTYPE)
+
+    def interpolate(image, c):
+        i, j = (c, other) if axis == 0 else (other, c)
+        if path == "grid":
+            return ap.utils.interpolate.interp2d_grid(image, i, j, method)
+        I, J = ap.backend.meshgrid(i, j, indexing="ij")
+        return ap.utils.interpolate.interp2d(image, I, J, method=method)
+
+    def of_coordinates(c):
+        values = interpolate(im, c)
+        return values if axis == 0 else values.T  # (coordinate, other)
+
+    def of_image(image):
+        c = ap.backend.as_array(GRADIENT_COORDINATES, dtype=ap.config.DTYPE)
+        return interpolate(image, c)
+
+    return of_coordinates, im, of_image
+
+
+def coordinate_gradient(f, c, strategy="forward-mode"):
+    """Derivative of each interpolated value with respect to its own coordinate,
+    shape (coordinate, other), and whether the rest of the jacobian is zero."""
+    c = ap.backend.as_array(c, dtype=ap.config.DTYPE)
+    jac = ap.backend.to_numpy(ap.backend.jacobian(f, c, strategy=strategy))  # (c, other, c)
+    own = np.einsum("kok->ko", jac).copy()
+    k = np.arange(len(c))
+    jac[k, :, k] = 0
+    return own, not jac.any()
+
+
+@pytest.mark.parametrize("method", ["bilinear", "bicubic", "lanczos:2", "lanczos:3"])
+@pytest.mark.parametrize("path", ["grid", "points"])
+@pytest.mark.parametrize("axis", [0, 1])
+def test_interp_gradient_coordinates(method, path, axis):
+    """The gradient with respect to the coordinates is finite everywhere, the
+    same in forward and reverse mode, and it is the slope of the interpolated
+    values, also on pixel centers, pixel edges and the edge of the image."""
+    f, _, _ = interpolate_along(axis, path, method)
+    c = GRADIENT_COORDINATES
+    values = lambda x: ap.backend.to_numpy(f(ap.backend.as_array(x, dtype=ap.config.DTYPE)))
+
+    forward, separate = coordinate_gradient(f, c, "forward-mode")
+    reverse, _ = coordinate_gradient(f, c, "reverse-mode")
+    assert np.isfinite(forward).all() and np.isfinite(reverse).all(), "gradient should be finite"
+    assert separate, "a value should only depend on its own coordinate"
+    assert np.allclose(forward, reverse, rtol=1e-10, atol=1e-12), "forward and reverse mode"
+    assert np.abs(forward).max() > 0.1, "the test should have some slope to check"
+
+    eps = 1e-6
+    if method in SMOOTH_KERNELS:
+        # continuous slope, so one number to compare with at every coordinate
+        slope = (values(c + eps) - values(c - eps)) / (2 * eps)
+        assert np.allclose(forward, slope, rtol=1e-5, atol=1e-5), "gradient should be the slope"
+    else:
+        # the slope changes at the pixel centers and the values jump to zero
+        # half a pixel outside the image, there the gradient is that of one side
+        left = (values(c) - values(c - eps)) / eps
+        right = (values(c + eps) - values(c)) / eps
+        one_side = np.isclose(forward, left, rtol=1e-5, atol=1e-5) | np.isclose(
+            forward, right, rtol=1e-5, atol=1e-5
+        )
+        assert one_side.all(), "gradient should be the slope on one side"
+
+
+@pytest.mark.parametrize("method", SMOOTH_KERNELS)
+@pytest.mark.parametrize("path", ["grid", "points"])
+def test_interp_gradient_continuous(method, path):
+    """The gradient of the smooth kernels does not jump: it is the same just
+    before, on and just after each pixel center, pixel edge and image edge."""
+    f, _, _ = interpolate_along(0, path, method)
+    c = GRADIENT_COORDINATES
+    for strategy in ("forward-mode", "reverse-mode"):
+        on, _ = coordinate_gradient(f, c, strategy)
+        for step in (-1e-7, 1e-7):
+            beside, _ = coordinate_gradient(f, c + step, strategy)
+            assert np.allclose(on, beside, rtol=0, atol=1e-5), f"{strategy} jump at step {step}"
+
+
+@pytest.mark.parametrize("method", ["bilinear", "bicubic", "lanczos:2", "lanczos:3"])
+@pytest.mark.parametrize("path", ["grid", "points"])
+def test_interp_gradient_image(method, path):
+    """The gradient with respect to the pixels is finite and holds the weight of
+    every pixel in every value: it returns the values, and inside the image the
+    weights of a value sum to one."""
+    _, im, f = interpolate_along(0, path, method)
+    jac = ap.backend.to_numpy(ap.backend.jacobian(f, im, strategy="reverse-mode"))
+    assert jac.shape == (len(GRADIENT_COORDINATES), 3) + tuple(im.shape)
+    assert np.isfinite(jac).all(), "gradient should be finite"
+
+    values = ap.backend.to_numpy(f(im))
+    from_weights = np.einsum("coij,ij->co", jac, ap.backend.to_numpy(im))
+    assert np.allclose(from_weights, values, rtol=1e-10, atol=1e-12), "values are weights x pixels"
+
+    # every pixel the kernel uses is on the image for coordinates 3 to 9
+    inside = (GRADIENT_COORDINATES >= 3) & (GRADIENT_COORDINATES <= 9)
+    assert np.allclose(jac.sum(axis=(2, 3))[inside], 1, atol=1e-10), "weights should sum to one"
+    far = GRADIENT_COORDINATES > 15
+    assert np.all(jac[far] == 0), "no pixel should matter far outside the image"
+
+
 def test_ignore_numpy_warnings_is_temporary():
     """Warnings are only hidden inside the call, the settings of the user are not changed."""
 

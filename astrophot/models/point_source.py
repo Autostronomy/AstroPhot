@@ -31,8 +31,7 @@ class PointSource(ComponentModel):
     :param interpolation: How the PSF image is interpolated. ``bilinear``
         (default), ``bicubic`` or ``lanczos:x`` (Lanczos kernel of order x). The
         higher order kernels are more accurate, so the PSF image can be given
-        at a lower resolution for the same accuracy. They are not available
-        with ``quad:x`` sampling.
+        at a lower resolution for the same accuracy.
 
     """
 
@@ -131,15 +130,11 @@ class PointSource(ComponentModel):
             Wi = func.downsample_rows(Wi, downsample)
             Wj = func.downsample_rows(Wj, downsample)
             return (Wi @ psf @ Wj.T) * flux
-        if self.interpolation != "bilinear":
-            raise SpecificationConflict(
-                f"PointSource interpolation '{self.interpolation}' needs midpoint, simpsons or "
-                f"upsample:x sampling, not {self.sampling_mode} (model {self.name})"
-            )
         Z = interp2d(
             psf,
             (I_ - i0) * downsample + (psf.shape[0] // 2),
             (J_ - j0) * downsample + (psf.shape[1] // 2),
+            method=self.interpolation,
         )
         Z = self._pixel_integrator(Z)
         Z = Z * flux
