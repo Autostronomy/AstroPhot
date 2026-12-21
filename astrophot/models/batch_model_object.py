@@ -82,10 +82,14 @@ class BatchModel(GradMixin, SampleMixin, Model):
         pass
 
     @forward
-    def __call__(self, model_params=None, model_dims=None, **kwargs):
+    def __call__(self, **kwargs):
         psf, upsample, pad = self.model._prep_psf()
         working_image = self.target.model_image(self.window)
         I, J = self.model._pixel_meshgridder(self.target, self.window, pad, upsample)
+        # The values of the batched model in this simulation, and for each of
+        # them the dimension to vmap over (None for a value every model shares)
+        model_params = self.model.get_values("list")
+        model_dims = self.model.get_dims()
         Z = backend.vmap(
             self.model.sample,
             in_dims=(None, None, None, None, None, model_dims),
@@ -174,7 +178,7 @@ class BatchSceneModel(GradMixin, Model):
         self._window = window
 
     @forward
-    def __call__(self, model_params=None, model_dims=None, **kwargs):
+    def __call__(self, **kwargs):
         working_image = self.target.model_image(self.window)
         crtan = working_image.crtan
         shift = backend.as_array(
@@ -184,6 +188,10 @@ class BatchSceneModel(GradMixin, Model):
         CD = working_image.CD
         psf = self.target.psf_stack
         psf_batch = None if psf is None else 0
+        # The values of the model in this simulation, and for each of them the
+        # dimension to vmap over (None for a value every image shares)
+        model_params = self.model.get_values("list")
+        model_dims = self.model.get_dims()
         working_image._data = backend.vmap(
             lambda *args: self.model(*args)._data, in_dims=(0, 0, 0, psf_batch, model_dims)
         )(CD, crtan, crpix, psf, model_params)
