@@ -33,6 +33,7 @@ is given. The pixel values behind them are only computed once per session.
 """
 
 from functools import lru_cache
+import logging
 
 import astrophot as ap
 import matplotlib
@@ -69,6 +70,20 @@ def default_logger():
     """Messages are printed and not written to a file, whatever the test before did."""
     yield
     ap.set_logger(filename=None)
+
+
+@pytest.fixture
+def caplog(caplog):
+    """``caplog`` that also sees the messages of the AstroPhot logger.
+
+    That logger does not pass its messages on to the root logger
+    (``propagate=False``). pytest 9 attaches ``caplog`` to such loggers itself,
+    older versions only attach it to the root logger, so it is attached here.
+    """
+    logger = logging.getLogger("astrophot")
+    logger.addHandler(caplog.handler)  # no change when pytest already did this
+    yield caplog
+    logger.removeHandler(caplog.handler)
 
 
 @pytest.fixture(autouse=True)

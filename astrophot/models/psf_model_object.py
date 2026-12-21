@@ -6,6 +6,7 @@ from ..image import PSFImage
 from ..errors import InvalidTarget
 from .mixins import SampleMixin, GradMixin
 from ..backend_obj import backend, ArrayLike
+from ..utils.interpolate import interp_weights
 
 __all__ = ("PSFModel",)
 
@@ -74,6 +75,35 @@ class PSFModel(GradMixin, SampleMixin, Model):
     # Fit loop functions
     ######################################################################
     @forward
+    def sample_pixels(self, i: ArrayLike, j: ArrayLike) -> ArrayLike:
+        """The model at the sample points i and j, combined into one value per
+        pixel by the rule of the ``sampling_mode``."""
+        return self._pixel_integrator(self.pixel_brightness(i, j))
+
+    def _on_grid(self, i: ArrayLike) -> bool:
+        """True when the sample points are meshgrid(i[:, 0], j[0, :]) and the
+        ``sampling_mode`` can be applied one axis at a time."""
+        return len(i.shape) == 2 and self._weight_integrator is not None
+
+    @forward
+    def _sample_image_on_grid(
+        self, image: ArrayLike, i: ArrayLike, j: ArrayLike, center: ArrayLike
+    ) -> ArrayLike:
+        """`sample_pixels` for a model that is an interpolation of `image`
+        (by the kernel in its ``interpolation`` option), when the sample points
+        are a grid (see `_on_grid`). The grid is aligned with the image pixels,
+        so the interpolation and the integration over each pixel are one matrix
+        per axis and nothing is looked up by index. The values are those of
+        `interp2d` at every sample point."""
+        x, y = self.target.mypixel_to_targpixel(i[:, 0], j[0, :])
+        u = self.target.upsample
+        ci = (x - center[0]) * u + image.shape[0] // 2
+        cj = (y - center[1]) * u + image.shape[1] // 2
+        Wi = self._weight_integrator(interp_weights(ci, image.shape[0], self.interpolation))
+        Wj = self._weight_integrator(interp_weights(cj, image.shape[1], self.interpolation))
+        return Wi @ image @ Wj.T
+
+    @forward
     def sample(
         self,
         i: ArrayLike,
@@ -97,8 +127,7 @@ class PSFModel(GradMixin, SampleMixin, Model):
         :returns: 2D array (``Z``) of flux values at each pixel center, representing the
           PSF model evaluated at those coordinates.
         """
-        Z = self.pixel_brightness(i, j)
-        Z = self._pixel_integrator(Z)
+        Z = self.sample_pixels(i, j)
         i, j = self._pixel_center_finder(i, j)
         Z = self._adaptive_integrator(Z, i, j, 1, self.pixel_brightness)
         return Z * self.target.pixel_area

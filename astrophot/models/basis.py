@@ -21,14 +21,21 @@ class BasisModel(ComponentModel):
     This model is composed of a set of basis images (think eigen decomposition
     or zernike polynomials) that are linearly combined with some weights to form
     the model image. The basis images are defined on a grid of coordinates,
-    and the brightness at any point is determined by bilinear interpolation of
-    the basis images. This is a very flexible model that can represent a wide
+    and the brightness at any point is determined by interpolation of the
+    basis images (bilinear by default). This is a very flexible model that can represent a wide
     range of sources, but depending on the number of basis elements it can become
     computationally expensive to optimize.
 
     :param weights: The weights of the basis set of images in units of flux.
     :param PA: the position angle of the model, in radians.
     :param scale: the scale of the model, in arcsec per grid unit.
+    :param interpolation: How the basis images are interpolated. ``bilinear``
+        (default), ``bicubic`` or ``lanczos:x`` (Lanczos kernel of order x). The
+        higher order kernels give a smoother model, with a gradient that is
+        continuous in the position, angle and pixel scale of the grid, and are
+        more accurate for a grid near the sampling limit. They use more pixels
+        per point (16 for ``bicubic``, 36 for ``lanczos:3``, against 4), so they
+        take more time and memory. Pixels outside the grid count as zero.
     """
 
     _model_type = "basis"
@@ -50,6 +57,8 @@ class BasisModel(ComponentModel):
             "description": "the pixel scale of the basis model pixels, in arcsec per grid unit",
         },
     }
+    interpolation = "bilinear"
+    _options = ("interpolation",)
     usable = True
 
     def __init__(self, *args, basis: Union[str, ArrayLike] = "zernike:3", **kwargs):
@@ -108,4 +117,4 @@ class BasisModel(ComponentModel):
     def brightness(self, x: ArrayLike, y: ArrayLike, weights: ArrayLike) -> ArrayLike:
         x, y = self.transform_coordinates(x, y)
         wB = backend.sum(weights[:, None, None] * self.basis, dim=0)
-        return interp2d(wB, x + wB.shape[0] // 2, y + wB.shape[1] // 2)
+        return interp2d(wB, x + wB.shape[0] // 2, y + wB.shape[1] // 2, method=self.interpolation)

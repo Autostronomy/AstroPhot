@@ -18,9 +18,9 @@ class PixelBasisPSF(PSFModel):
     """A point source defined by a linear combination of basis images.
 
     Point source model which uses multiple images as a basis for the PSF as its
-    representation for point sources. Using bilinear interpolation it will shift
-    the PSF within a pixel to accurately represent the center location of a
-    point source. There is no functional form for this object type as any image
+    representation for point sources. Using interpolation (bilinear by default)
+    it will shift the PSF within a pixel to accurately represent the center
+    location of a point source. There is no functional form for this object type as any image
     can be supplied. Bilinear interpolation is very fast and accurate for smooth
     models, so it is possible to do the expensive interpolation before
     optimization and save time.
@@ -39,10 +39,20 @@ class PixelBasisPSF(PSFModel):
         weights to be `(0, None)`.
 
     :param weights: The weights of the basis set of images in units of flux.
+    :param interpolation: How the PSF image is interpolated. ``bilinear``
+        (default), ``bicubic`` or ``lanczos:x`` (Lanczos kernel of order x). The
+        higher order kernels are more accurate, so the image can be given at a
+        lower resolution for the same accuracy. With ``midpoint``, ``simpsons``
+        or ``upsample:x`` sampling the sample points are a grid aligned with
+        the image pixels and every kernel is applied as one small matrix per
+        axis, at nearly the same cost. With ``quad:x`` sampling the points are
+        interpolated one by one, where the wider kernels take more time.
     """
 
     _model_type = "basis"
     _parameter_specs = {"weights": {"units": "unitless", "shape": (None,), "dynamic": True}}
+    interpolation = "bilinear"
+    _options = ("interpolation",)
     usable = True
 
     def __init__(self, *args, basis: Union[str, ArrayLike] = "zernike:3", **kwargs):
@@ -93,4 +103,13 @@ class PixelBasisPSF(PSFModel):
         x, y = self.transform_coordinates(x, y)
         wB = backend.sum(weights[:, None, None] * self.basis, dim=0)
         u = self.target.upsample
-        return interp2d(wB, x * u + wB.shape[0] // 2, y * u + wB.shape[1] // 2)
+        return interp2d(
+            wB, x * u + wB.shape[0] // 2, y * u + wB.shape[1] // 2, method=self.interpolation
+        )
+
+    @forward
+    def sample_pixels(self, i: ArrayLike, j: ArrayLike, weights: ArrayLike) -> ArrayLike:
+        if self._on_grid(i):
+            wB = backend.sum(weights[:, None, None] * self.basis, dim=0)
+            return self._sample_image_on_grid(wB, i, j)
+        return super().sample_pixels(i, j)

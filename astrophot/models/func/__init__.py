@@ -1,8 +1,9 @@
-from .base import all_subclasses, downsample, downsample_mean
+from .base import all_subclasses, downsample, downsample_mean, downsample_rows
 from .integration import (
     quad_table,
     pixel_center_integrator,
     pixel_simpsons_integrator,
+    weights_simpsons_integrator,
     pixel_quad_integrator,
     single_quad_integrate,
     recursive_quad_integrate,
@@ -29,9 +30,11 @@ __all__ = (
     "all_subclasses",
     "downsample",
     "downsample_mean",
+    "downsample_rows",
     "quad_table",
     "pixel_center_integrator",
     "pixel_simpsons_integrator",
+    "weights_simpsons_integrator",
     "pixel_quad_integrator",
     "convolve",
     "curvature_kernel",

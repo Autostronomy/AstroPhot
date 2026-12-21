@@ -32,7 +32,7 @@ classifiers=[
 ]
 dependencies=[
         "astropy>=7.0",
-        "caskade>=0.15.0,<1.2.0",
+        "caskade>=1.2.0,<1.3.0",
         "h5py>=3.8.0",
         "matplotlib>=3.7",
         "numpy>=1.24.0,<3",
@@ -61,6 +61,9 @@ dev = [
         "scikit-image",
         # "caustics>=1.6.0",
         "pyro-ppl>=1.8.0",
+        # pyro-ppl <= 1.9.2 cannot be imported with torch 2.16 (no torch.jit.script);
+        # drop this line once a Pyro release supports it
+        "torch<2.16",
         "emcee",
         "corner",
         "jax>=0.8.0",
