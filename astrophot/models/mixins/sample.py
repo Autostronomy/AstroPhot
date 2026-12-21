@@ -176,13 +176,17 @@ class SampleMixin:
                     sampling_mode = "simpsons"
             except:
                 pass
+        # _weight_integrator is _pixel_integrator for one axis, applied to the rows
+        # of an interpolation matrix (see utils.interpolate.interp_weights)
         if sampling_mode == "midpoint":
             self._pixel_meshgridder = lambda im, w, p, u: im.pixel_center_meshgrid(w, p, u)
             self._pixel_integrator = func.pixel_center_integrator
             self._pixel_center_finder = lambda i, j: (i, j)
+            self._weight_integrator = lambda W: W
         elif sampling_mode == "simpsons":
             self._pixel_meshgridder = lambda im, w, p, u: im.pixel_simpsons_meshgrid(w, p, u)
             self._pixel_integrator = func.pixel_simpsons_integrator
+            self._weight_integrator = func.weights_simpsons_integrator
             self._pixel_center_finder = lambda i, j: (i[1:-1:2, 1:-1:2], j[1:-1:2, 1:-1:2])
         elif sampling_mode.startswith("quad:"):
             order = int(sampling_mode.split(":")[1])
@@ -192,6 +196,7 @@ class SampleMixin:
             _, _, w = quad_table(order, config.DTYPE, config.DEVICE)
             w = w.flatten()
             self._pixel_integrator = lambda z: func.pixel_quad_integrator(z, w)
+            self._weight_integrator = None  # the quadrature points are not one grid
             self._pixel_center_finder = lambda i, j: (i[..., order**2 // 2], j[..., order**2 // 2])
         elif sampling_mode.startswith("upsample:"):
             upsample = int(sampling_mode.split(":")[1])
@@ -203,6 +208,7 @@ class SampleMixin:
                 w, upsample * p, upsample * u
             )
             self._pixel_integrator = lambda z: func.downsample_mean(z, upsample)
+            self._weight_integrator = lambda W: func.downsample_rows(W, upsample, mean=True)
             self._pixel_center_finder = lambda i, j: (
                 i[upsample // 2 :: upsample, upsample // 2 :: upsample],
                 j[upsample // 2 :: upsample, upsample // 2 :: upsample],

@@ -21,6 +21,12 @@ def pixel_simpsons_integrator(Z: ArrayLike) -> ArrayLike:
     return Z.squeeze(0).squeeze(0)
 
 
+def weights_simpsons_integrator(W: ArrayLike) -> ArrayLike:
+    """Simpson's rule along the first axis: `pixel_simpsons_integrator` for one
+    axis, applied to the rows of an interpolation matrix."""
+    return (W[0:-2:2] + 4 * W[1:-1:2] + W[2::2]) / 6.0
+
+
 def pixel_quad_integrator(Z: ArrayLike, w: ArrayLike = None, order: int = 3) -> ArrayLike:
     """
     Integrate the pixel values using quadrature weights.

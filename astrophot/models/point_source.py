@@ -3,7 +3,7 @@ import numpy as np
 from .base import Model
 from .model_object import ComponentModel
 from ..utils.decorators import ignore_numpy_warnings, combine_docstrings
-from ..utils.interpolate import interp2d
+from ..utils.interpolate import interp2d, interp_weights
 from ..image import PSFImage
 from ..errors import SpecificationConflict
 from ..param import forward
@@ -21,7 +21,17 @@ class PointSource(ComponentModel):
     supernovae, quasars, asteroids or any other object which can essentially be
     entirely described by a position and total flux (no structure).
 
+    The point source is drawn by interpolating the PSF image at the position
+    of the source. With ``midpoint``, ``simpsons`` or ``upsample:x`` sampling
+    the sample points are a grid aligned with the PSF pixels, so the
+    interpolation, the integration over each pixel and the downsampling are
+    done as one small matrix per axis, which is fast and needs little memory.
+
     :param flux: The total flux of the point source
+    :param interpolation: How the PSF image is interpolated. ``bilinear``
+        (default), ``bicubic`` or ``lanczos:x`` (Lanczos kernel of order x). The
+        higher order kernels are more accurate, so the PSF image can be given
+        at a lower resolution for the same accuracy.
 
     """
 
@@ -35,6 +45,8 @@ class PointSource(ComponentModel):
             "description": "The total flux of the point source",
         },
     }
+    interpolation = "bilinear"
+    _options = ("interpolation",)
     internal_psf = True
     usable = True
 
@@ -107,10 +119,22 @@ class PointSource(ComponentModel):
             i0, j0 = self.target.plane_to_pixel(*center)
         else:
             i0, j0 = self.target.plane_to_pixel(*center, CD=_CD, crtan=_crtan, _crpix=_crpix)
+        if len(I_.shape) == 2 and self._weight_integrator is not None:
+            # The sample points are meshgrid(I_[:, 0], J_[0, :]): a grid aligned
+            # with the PSF pixels. Interpolation, pixel integration and
+            # downsampling are then each a matrix per axis.
+            ci = (I_[:, 0] - i0) * downsample + (psf.shape[0] // 2)
+            cj = (J_[0, :] - j0) * downsample + (psf.shape[1] // 2)
+            Wi = self._weight_integrator(interp_weights(ci, psf.shape[0], self.interpolation))
+            Wj = self._weight_integrator(interp_weights(cj, psf.shape[1], self.interpolation))
+            Wi = func.downsample_rows(Wi, downsample)
+            Wj = func.downsample_rows(Wj, downsample)
+            return (Wi @ psf @ Wj.T) * flux
         Z = interp2d(
             psf,
             (I_ - i0) * downsample + (psf.shape[0] // 2),
             (J_ - j0) * downsample + (psf.shape[1] // 2),
+            method=self.interpolation,
         )
         Z = self._pixel_integrator(Z)
         Z = Z * flux

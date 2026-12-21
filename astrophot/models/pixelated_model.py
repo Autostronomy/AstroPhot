@@ -13,13 +13,13 @@ __all__ = ["Pixelated"]
 
 @combine_docstrings
 class Pixelated(ComponentModel):
-    """Model described by a grid of pixels on the sky (bilinear interpolation)
+    """Model described by a grid of pixels on the sky
 
     This model represents an extended source on the sky as a grid of pixels with
-    some brightness. The brightness at any point is determined by bilinear
-    interpolation of the grid values. This is a very flexible model that can
-    represent any source, but it is also computationally expensive to optimize
-    the large number of free parameters.
+    some brightness. The brightness at any point is determined by interpolation
+    of the grid values (bilinear by default). This is a very flexible model that
+    can represent any source, but it is also computationally expensive to
+    optimize the large number of free parameters.
 
     The PA and pixelscale are also parameters of this model, so one could alternately
     fix the pixels to some image and just fit the PA and pixelscale.
@@ -28,6 +28,13 @@ class Pixelated(ComponentModel):
     :param PA: the position angle of the model, in radians.
     :param pixelscale: the pixel scale of the pixelated model, in arcsec per grid unit.
     :param scale: A scale factor to multiply the pixel values by. This times the pixel values in 'I' gives the total flux density in units of flux/arcsec^2.
+    :param interpolation: How the grid is interpolated. ``bilinear`` (default),
+        ``bicubic`` or ``lanczos:x`` (Lanczos kernel of order x). The higher
+        order kernels give a smoother model, with a gradient that is continuous
+        in the position, angle and pixel scale of the grid, and are more
+        accurate for a grid near the sampling limit. They use more pixels per
+        point (16 for ``bicubic``, 36 for ``lanczos:3``, against 4), so they
+        take more time and memory. Grid pixels outside the grid count as zero.
 
     """
 
@@ -63,6 +70,8 @@ class Pixelated(ComponentModel):
             "description": "A scale factor to multiply the pixel values by. This times the pixel values in 'I' gives the total flux density in units of flux/arcsec^2",
         },
     }
+    interpolation = "bilinear"
+    _options = ("interpolation",)
     usable = True
     # one parameter per pixel, so larger chunks of the jacobian to keep the number of passes down
     jacobian_maxparams = 128
@@ -102,4 +111,5 @@ class Pixelated(ComponentModel):
         x, y = self.transform_coordinates(x, y)
         I = I.T  # Transpose so I can use i,j indexing instead of j,i
         pixel_center = (I.shape[0] - 1) / 2, (I.shape[1] - 1) / 2
-        return interp2d(I, x + pixel_center[0], y + pixel_center[1]) * scale
+        Z = interp2d(I, x + pixel_center[0], y + pixel_center[1], method=self.interpolation)
+        return Z * scale

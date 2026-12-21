@@ -61,6 +61,9 @@ dev = [
         "scikit-image",
         # "caustics>=1.6.0",
         "pyro-ppl>=1.8.0",
+        # pyro-ppl <= 1.9.2 cannot be imported with torch 2.16 (no torch.jit.script);
+        # drop this line once a Pyro release supports it
+        "torch<2.16",
         "emcee",
         "corner",
         "jax>=0.8.0",
