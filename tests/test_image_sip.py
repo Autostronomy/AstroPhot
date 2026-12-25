@@ -92,6 +92,32 @@ def test_sip_image_creation(sip_target):
     ), "cropped model image data should be non-negative after flux density to flux conversion"
 
 
+@pytest.mark.parametrize(
+    "pixels, shape",
+    [
+        (1, (30, 20)),
+        ([1], (30, 20)),
+        ([1, 2], (30, 18)),
+        ([1, 2, 3, 4], (29, 15)),
+        ([2, 0], (28, 22)),
+        ([0, 3], (32, 16)),
+        ([1, 0, 0, 0], (31, 22)),
+    ],
+)
+def test_sip_model_image_crop_keeps_distortion_maps_aligned(sip_target, pixels, shape):
+    sip_model_image = sip_target.model_image(upsample=2, pad=1)
+    cropped = sip_model_image.crop(pixels)
+
+    assert cropped._data.shape == shape
+    assert cropped.pixel_area_map.shape == shape
+    assert cropped.distortion_ij.shape == (2, *shape)
+    assert cropped.distortion_IJ.shape == (2, *shape)
+    assert ap.backend.allclose(
+        cropped.pixel_area_map,
+        cropped.pixel_collecting_area(*cropped.pixel_center_meshgrid()),
+    ), "cropped pixel area map should match collecting area at pixel centers"
+
+
 def test_sip_image_wcs_roundtrip(sip_target):
     """
     Test that the WCS roundtrip works correctly for SIP images.

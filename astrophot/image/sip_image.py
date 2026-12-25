@@ -18,19 +18,21 @@ class SIPModelImage(SIPMixin, ModelImage):
         Crop the image by the number of pixels given. This will crop
         the image in all four directions by the number of pixels given.
         """
+        # same slices as Image.crop takes from the data
+        N, M = self._data.shape[0], self._data.shape[1]
         if isinstance(pixels, int):  # same crop in all dimension
-            crop = (slice(pixels, -pixels), slice(pixels, -pixels))
+            crop = (slice(pixels, N - pixels), slice(pixels, M - pixels))
         elif len(pixels) == 1:  # same crop in all dimension
-            crop = (slice(pixels[0], -pixels[0]), slice(pixels[0], -pixels[0]))
+            crop = (slice(pixels[0], N - pixels[0]), slice(pixels[0], M - pixels[0]))
         elif len(pixels) == 2:  # different crop in each dimension
             crop = (
-                slice(pixels[1], -pixels[1]),
-                slice(pixels[0], -pixels[0]),
+                slice(pixels[0], N - pixels[0]),
+                slice(pixels[1], M - pixels[1]),
             )
         elif len(pixels) == 4:  # different crop on all sides
             crop = (
-                slice(pixels[0], -pixels[1]),
-                slice(pixels[2], -pixels[3]),
+                slice(pixels[0], N - pixels[1]),
+                slice(pixels[2], M - pixels[3]),
             )
         else:
             raise ValueError(
